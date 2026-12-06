@@ -18,6 +18,7 @@ from .eas import (
     WINDOW_ALL,
     Eas,
     MailError,
+    MailNotConfigured,
     get_credentials,
 )
 
@@ -41,7 +42,7 @@ def mail_configured() -> bool:
     try:
         get_credentials()
         return True
-    except MailError:
+    except MailNotConfigured:
         return False
 
 
@@ -485,21 +486,22 @@ def mail_sync(full: bool = False) -> dict:
     return result
 
 
-def inbox_for_notices() -> list[dict]:
+def inbox_for_notices(c: Eas | None = None) -> list[dict]:
     """Sync Inbox (default window) and return messages shaped like other notices. Raises MailError."""
-    c = client()
-    folder = c.resolve_folder("Inbox")
-    c.sync_folder(folder["id"])
+    c = c if c is not None else client()
     out = []
-    rows = c.db.execute(
-        "SELECT sid, subject, sender, date_utc, body FROM messages WHERE folder=? ORDER BY date_utc DESC",
-        (folder["id"],))
-    for sid, subject, sender, date_utc, body in rows:
-        d = parse_utc(date_utc)
-        ts = d.timestamp() if d else 0
-        out.append({"key": f"mail:{folder['id']}:{sid}", "source": "mail", "course": None,
-                    "title": subject or "(no subject)", "date": fmt_mail_time(date_utc), "ts": ts,
-                    "text": re.sub(r"\s+", " ", body or "").strip()[:300], "from": sender or ""})
+    with c.locked_account_cache():
+        folder = c.resolve_folder("Inbox")
+        c.sync_folder(folder["id"])
+        rows = c.db.execute(
+            "SELECT sid, subject, sender, date_utc, body FROM messages WHERE folder=? ORDER BY date_utc DESC",
+            (folder["id"],))
+        for sid, subject, sender, date_utc, body in rows:
+            d = parse_utc(date_utc)
+            ts = d.timestamp() if d else 0
+            out.append({"key": f"mail:{folder['id']}:{sid}", "source": "mail", "course": None,
+                        "title": subject or "(no subject)", "date": fmt_mail_time(date_utc), "ts": ts,
+                        "text": re.sub(r"\s+", " ", body or "").strip()[:300], "from": sender or ""})
     return out
 
 

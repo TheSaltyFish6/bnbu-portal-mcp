@@ -80,12 +80,13 @@ def new_notices(mark_seen: bool = True, mail_from: str = "") -> dict:
     """Notices not shown before (first run: last 7 days), including new Inbox mail.
 
     mail_from limits mail alerts to a domain or sender substring, for example '@bnbu.edu.cn'.
-    mark_seen keeps them from showing again. Mail is skipped when school mail is not logged in."""
+    mark_seen records all observed mail, including senders excluded by the filter. The sources field
+    reports completed, partial, failed and unconfigured sources."""
     return notices.new_notices(client(), mark_seen, mail_from=mail_from)
 
 
 def mark_notices_seen() -> dict:
-    """Treat all current notices and Inbox mail as seen."""
+    """Mark available notices and Inbox mail as seen. Returns ok=false if any configured source was incomplete."""
     return notices.mark_notices_seen(client())
 
 

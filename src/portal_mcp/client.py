@@ -101,6 +101,9 @@ def _flatten(params: dict, prefix: str = "") -> dict:
 class ISpace:
     def __init__(self) -> None:
         self.http = httpx.Client(timeout=60, follow_redirects=True)
+        self.site_url = base_url()
+        self.session_generation = 0
+        self.moodle_version = None
         self._token = None
         self._uid = None
 
@@ -112,11 +115,13 @@ class ISpace:
     def _login(self) -> str:
         user, pw = get_credentials()
         try:
-            d = self.http.post(f"{base_url()}/login/token.php",
+            d = self.http.post(f"{self.site_url}/login/token.php",
                                data={"username": user, "password": pw, "service": "moodle_mobile_app"}).json()
         except (httpx.HTTPError, ValueError) as e:
             raise ISpaceError(f"Could not log in to iSpace ({type(e).__name__}).") from None
-        if "token" not in d:
+        if not isinstance(d, dict):
+            raise ISpaceError("iSpace login returned an invalid response.")
+        if not isinstance(d.get("token"), str) or not d["token"]:
             raise ISpaceError("iSpace login failed: " + redact(str(d.get("error", "unknown error")), pw))
         return d["token"]
 
@@ -124,19 +129,29 @@ class ISpace:
         for retry in (True, False):
             tok = self.token()
             try:
-                d = self.http.post(f"{base_url()}/webservice/rest/server.php", data={
+                d = self.http.post(f"{self.site_url}/webservice/rest/server.php", data={
                     **_flatten(params), "wstoken": tok, "wsfunction": fn, "moodlewsrestformat": "json"}).json()
             except (httpx.HTTPError, ValueError) as e:
                 raise ISpaceError(f"{fn}: request failed ({type(e).__name__})") from None
             if isinstance(d, dict) and d.get("exception"):
                 if retry and d.get("errorcode") == "invalidtoken" and not os.environ.get("ISPACE_TOKEN"):
-                    self._token = None  # expired: log in again once
+                    self._token = self._uid = None  # the next login may belong to another user
+                    self.moodle_version = None
+                    self.session_generation += 1
                     continue
                 raise ISpaceError(f"{fn}: {redact(str(d.get('message')), tok)}")
             return redact(d, tok)
 
     def userid(self) -> int:
-        self._uid = self._uid or int(self.call("core_webservice_get_site_info")["userid"])
+        if self._uid is None:
+            info = self.call("core_webservice_get_site_info")
+            try:
+                self._uid = int(info["userid"])
+            except (TypeError, ValueError, KeyError):
+                raise ISpaceError("iSpace site info did not identify the signed-in user.") from None
+            # Moodle exposes the build number as a decimal string on supported sites.
+            build = str(info.get("version", "")).split(".", 1)[0]
+            self.moodle_version = int(build) if build.isascii() and build.isdigit() else None
         return self._uid
 
     def site_info(self) -> dict:
@@ -190,7 +205,7 @@ class ISpace:
         return sorted(rows, key=lambda r: r["due_ts"])
 
     def download_file(self, fileurl: str, dest_dir: str = "") -> dict:
-        u, b = urlparse(fileurl), urlparse(base_url())
+        u, b = urlparse(fileurl), urlparse(self.site_url)
         if u.scheme not in ("http", "https") or u.netloc.lower() != b.netloc.lower():
             raise ISpaceError(f"Refusing to download: URL host must be {b.netloc}")
         q = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if k.lower() != "token"]
@@ -223,7 +238,7 @@ class ISpace:
         try:
             for p in paths:
                 with open(p, "rb") as fh:
-                    d = self.http.post(f"{base_url()}/webservice/upload.php", files={"file_1": (p.name, fh)},
+                    d = self.http.post(f"{self.site_url}/webservice/upload.php", files={"file_1": (p.name, fh)},
                                        data={"token": self.token(), "filearea": "draft", "itemid": str(itemid)}).json()
                 itemid = d[0]["itemid"]
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, OSError):

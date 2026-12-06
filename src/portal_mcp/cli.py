@@ -151,6 +151,9 @@ def main(argv=None) -> None:
                     print(json.dumps(res, ensure_ascii=False, indent=2))
         else:
             res = args.fn(**{k: v for k, v in vars(args).items() if k not in ("cmd", "fn")})
+            if args.fn in (tools.new_notices, tools.mark_notices_seen):
+                for message in notices.diagnostics(res):
+                    print(message, file=sys.stderr)
             if res is not None:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
     except ISpaceError as e:

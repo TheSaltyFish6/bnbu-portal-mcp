@@ -42,6 +42,10 @@ class MailError(ISpaceError):
     """A mail failure whose message is safe to show (no password)."""
 
 
+class MailNotConfigured(MailError):
+    """No mail account is configured."""
+
+
 class _Restart(Exception):
     pass
 
@@ -57,10 +61,17 @@ def mail_dir() -> Path:
     return d
 
 
+def _account_identity(user: str, host: str) -> str:
+    return f"{user.strip().lower()}\n{host}"
+
+
+def account_key(user: str, host: str) -> str:
+    return hashlib.sha256(_account_identity(user, host).encode()).hexdigest()[:20]
+
+
 def account_dir(user: str, host: str) -> Path:
     """One cache per address and server. The directory name is a hash, not the address."""
-    digest = hashlib.sha256(f"{user.strip().lower()}\n{host}".encode()).hexdigest()[:20]
-    d = mail_dir() / digest
+    d = mail_dir() / account_key(user, host)
     d.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(d, 0o700)
@@ -76,13 +87,17 @@ def get_credentials() -> tuple[str, str]:
         if not (u and p):
             raise MailError("Set both EXMAIL_USER and EXMAIL_PASSWORD.")
         return u, p
+    import keyring
     try:
-        import keyring
         u, p = (keyring.get_password(KEYRING_SERVICE, k) for k in ("username", "password"))
-    except Exception:
+    except keyring.errors.NoKeyringError:
         u = p = None
+    except Exception as exc:
+        raise MailError(f"Could not read the mail keychain ({type(exc).__name__}).") from None
+    if not u and not p:
+        raise MailNotConfigured("No mail credentials. Run `portal-mcp mail login`, or set EXMAIL_USER and EXMAIL_PASSWORD.")
     if not (u and p):
-        raise MailError("No mail credentials. Run `portal-mcp mail login`, or set EXMAIL_USER and EXMAIL_PASSWORD.")
+        raise MailError("Incomplete mail credentials in the keychain. Run `portal-mcp mail login`.")
     return u, p
 
 
@@ -161,7 +176,7 @@ class Eas:
 
     def _bind_account(self) -> None:
         """Caller holds the sync lock. A different address or server must not see the previous mailbox."""
-        ident = f"{self.user.strip().lower()}\n{self.host}"
+        ident = _account_identity(self.user, self.host)
         stored = self._meta("account")
         if stored and stored != ident:
             self.db.execute("DELETE FROM messages")
@@ -171,6 +186,14 @@ class Eas:
             self.db.commit()
         if stored != ident:
             self._meta("account", ident)
+
+    @contextlib.contextmanager
+    def locked_account_cache(self):
+        """Keep the cache bound to this account throughout a reminder snapshot."""
+        with self._flock():
+            if self._meta("account") != _account_identity(self.user, self.host):
+                raise MailError("The mailbox cache now belongs to another account. Reopen the mailbox client.")
+            yield
 
     def _harden_db(self) -> None:
         try:
@@ -239,7 +262,10 @@ class Eas:
             return self.post(cmd, root, raw, content_type, extra_params, _retry=False, version=version)
         if r.status_code != 200:
             raise MailError(f"{cmd}: HTTP {r.status_code}")
-        return decode(r.content)
+        try:
+            return decode(r.content)
+        except (IndexError, ValueError):
+            raise MailError(f"{cmd}: incomplete or invalid ActiveSync response.") from None
 
     def _provision(self) -> None:
         r1 = self.post("Provision", E("Provision:Provision", E("Provision:Policies", E("Provision:Policy",

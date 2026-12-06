@@ -381,10 +381,11 @@ def test_new_notices_include_recent_inbox_mail(site, tmp_path):
     titles = [n["title"] for n in res["notices"] if n["source"] == "mail"]
     assert set(titles) == {"Recent school", "Recent external"}
     assert "Old school" not in titles and "mail_error" not in res
-    from portal_mcp.client import config_dir
-    state = json.loads((config_dir() / "notice_state.json").read_text())
-    assert sum(k.startswith("mail:") for k in state["seen"]) == 3
-    assert "mail_since" in state
+    assert not res["first_run"] and res["sources"]["mail"]["first_run"]
+    # Moving a previously observed old message inside the window must not alert.
+    db = mail.client().db
+    db.execute("UPDATE messages SET date_utc=(SELECT date_utc FROM messages WHERE sid='a') WHERE sid='c'")
+    db.commit()
     assert tools.new_notices()["notices"] == []
 
 
@@ -410,7 +411,7 @@ def test_mail_outage_does_not_hide_ispace_notices(site, monkeypatch):
     monkeypatch.setenv("EXMAIL_USER", USER)
     monkeypatch.setenv("EXMAIL_PASSWORD", PW)
 
-    def boom():
+    def boom(client):
         raise MailError("mailbox offline")
 
     monkeypatch.setattr(mail, "inbox_for_notices", boom)

@@ -48,13 +48,18 @@ portal-mcp mail send --to yourname@bnbu.edu.cn --subject "你好" --body "正文
 
 如果开了「安全登录」，网页登录密码不能用来同步。请到网页版邮箱生成**客户端专用密码**（设置 → 账号 → 客户端专用密码），用完整邮箱地址和这个专用密码登录。没有系统钥匙串时，可以用环境变量 `EXMAIL_USER` 和 `EXMAIL_PASSWORD`（可选 `EXMAIL_HOST`）。
 
-新邮件会进入 `new-notices` 和 `watch`。第一次只提醒最近 7 天，避免把旧邮件全部弹出来。`portal-mcp watch --mail-from @bnbu.edu.cn` 只提醒这个域名的信；也可以写成发件人姓名或地址里的一段文字。
+新邮件会进入 `new-notices` 和 `watch`。每个邮箱第一次成功检查时，只提醒最近 7 天的邮件。`--mail-from @bnbu.edu.cn` 按域名筛选，也可以填写发件人姓名或地址中的一段文字。正式检查会把本轮读到的所有邮件记为已处理。`new-notices --no-mark-seen` 可以预览结果。
+
+`new-notices` 的 JSON 结果在 `sources` 中列出各来源的状态。部分来源失败时，其余来源仍可返回结果。普通通知和私信会分页补读，遇到不完整的页面会保留上次进度。`mark-notices-seen` 在已配置来源未查完时返回 `ok: false`。CLI 将诊断写入标准错误。
+
+`watch` 的桌面通知失败后，会在同一账号下次检查时补发，包括重新启动后的 `watch --once`。同一配置目录建议仅运行一个桌面轮询进程。并行投递，或系统接收通知后进程在保存确认前退出，都可能让同一弹窗出现两次。
 
 邮件缓存（主题、地址、每封正文最多前 20000 字）只留在你这台电脑上：
 
 - 删密码：`portal-mcp mail logout`（不会动 iSpace 的密码）。
 - 删缓存和本机随机设备号：删掉配置目录里的 `mail` 文件夹。每个邮箱在里面有自己的子目录（名字是地址和服务器的哈希，不是邮箱地址本身），换账号不会看到上一个邮箱的信。Linux 默认 `~/.config/portal-mcp/mail`（或 `$XDG_CONFIG_HOME/portal-mcp/mail`），macOS `~/Library/Application Support/portal-mcp/mail`，Windows `%LOCALAPPDATA%\portal-mcp\mail`。删掉对应子目录或整个 `mail` 文件夹后，下次同步会生成一个新的设备号。设置 `ISPACE_CONFIG_DIR` 可以换配置目录。
-- 哪些通知和邮件已经提醒过，记在同一配置目录的 `notice_state.json` 里。删掉这个文件会把它们重新当成没看过。
+- 提醒记录保存在配置目录的 `notice_state.sqlite3` 中。邮件按邮箱地址和服务器区分，iSpace 通知及作业截止提醒按站点和用户 ID 区分。待补发的桌面通知会暂存标题。
+- 升级时先停止旧版 `watch`，切换账号后重启常驻进程。旧 `notice_state.json` 会保留，其中的记录没有账号信息。各账号首次运行新版时，最近 7 天的内容和临近的作业截止提醒可能再出现一次。
 
 ## 注意
 
@@ -116,13 +121,18 @@ The first sync covers about the last **90 days**. ActiveSync has no exact 90-day
 
 If secure login is enabled, the website password will not work. Create a **client-specific password** in the web mailbox (Settings → Account → client-specific password) and log in with your full address plus that password. Where there is no OS keychain, set `EXMAIL_USER` and `EXMAIL_PASSWORD` (optional `EXMAIL_HOST`).
 
-New mail shows up in `new-notices` and `watch`. The first look only alerts on the last 7 days, so old mail does not all pop up at once. `portal-mcp watch --mail-from @bnbu.edu.cn` alerts only for that domain; the value can also be a substring of the sender's name or address.
+New mail shows up in `new-notices` and `watch`. Each mailbox starts with a seven-day window. Use `--mail-from @bnbu.edu.cn` for one sender domain, or pass a substring of the sender's name or address. A marking check records all observed messages, including those excluded by the sender filter. Use `new-notices --no-mark-seen` to preview.
+
+The `sources` field in `new-notices` reports the outcome for each source. Available sources continue returning results during an outage. Notifications and direct messages are paged, with the previous scan boundary retained on incomplete reads. `mark-notices-seen` returns `ok: false` when a configured source could not complete. CLI diagnostics go to stderr.
+
+A failed desktop notification is retried on the next check for that account, including after a restart with `watch --once`. Run one desktop watcher per config directory. Concurrent desktop deliveries or a process exiting after the OS accepts a notification but before acknowledgment can produce a duplicate popup.
 
 The cache (subjects, addresses, and the first 20,000 characters of each body) stays on this computer:
 
 - Remove the password with `portal-mcp mail logout` (this does not touch the iSpace password).
 - Remove the cache and the random device id by deleting the `mail` folder in the config directory. Each mailbox has its own subdirectory there (a hash of the address and server, not the address itself), so switching accounts does not show the previous mailbox. Linux: `~/.config/portal-mcp/mail` (or `$XDG_CONFIG_HOME/portal-mcp/mail`). macOS: `~/Library/Application Support/portal-mcp/mail`. Windows: `%LOCALAPPDATA%\portal-mcp\mail`. Deleting that subdirectory, or the whole `mail` folder, makes the next sync create a new device id. `ISPACE_CONFIG_DIR` relocates the config directory.
-- Ids of notices and messages already shown are in `notice_state.json` in that same config directory. Delete that file to treat them as unseen again.
+- Reminder state lives in `notice_state.sqlite3` in the config directory. Mail is scoped to the address and server. iSpace notices and deadline reminders are scoped to the site and user ID. Pending desktop notifications retain their titles until acknowledged.
+- Stop old watchers before upgrading and restart long-running processes after switching accounts. The legacy `notice_state.json` is preserved. Its records have no account identity, so recent notices from the last seven days and upcoming deadlines may be shown once again for each account.
 
 ### Notes
 

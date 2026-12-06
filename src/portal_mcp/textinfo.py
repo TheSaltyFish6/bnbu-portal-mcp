@@ -13,24 +13,60 @@ def _names(c: ISpace, courseids) -> dict:
     return {int(i): names.get(int(i), str(i)) for i in courseids} if courseids else names
 
 
-def announcements(c: ISpace, courseids=None, per_forum: int = 20, max_chars: int = 2000) -> list[dict]:
+def _warnings(response, errors, where):
+    if errors is not None:
+        for w in response.get("warnings", []):
+            errors.append(f"{where}: {w.get('message') or w.get('warningcode') or 'incomplete result'}")
+
+
+def announcements(c: ISpace, courseids=None, per_forum: int = 20, max_chars: int = 2000,
+                  *, _errors=None) -> list[dict]:
     """Forum posts (announcements included) of the courses, newest first, as plain text."""
     names, posts = _names(c, courseids), []
     for f in c.call("mod_forum_get_forums_by_courses", courseids=list(names)):
         try:
-            for d in c.call("mod_forum_get_forum_discussions", forumid=f["id"], perpage=per_forum)["discussions"]:
-                raw = (c.call("mod_forum_get_discussion_posts", discussionid=d["discussion"])["posts"] if d.get("numreplies")
-                       else [{"id": d["id"], "subject": d["name"], "message": d["message"], "timecreated": d["created"],
-                              "author": {"fullname": d.get("userfullname")}}])
-                for p in raw:
-                    ts = p.get("timecreated") or 0
-                    posts.append({"id": p["id"], "discussion": d["discussion"], "course": names.get(f["course"]),
-                                  "forum": f.get("name"), "title": html_to_text(p.get("subject")),
-                                  "author": (p.get("author") or {}).get("fullname"), "date": fmt_time(ts), "ts": ts,
-                                  "text": html_to_text(p.get("message"))[:max_chars or None]})
-        except ISpaceError:
-            continue  # a forum this account cannot read
+            result = c.call("mod_forum_get_forum_discussions", forumid=f["id"], perpage=per_forum)
+        except ISpaceError as e:
+            if _errors is not None:
+                _errors.append(f"forum {f['id']}: {e}")
+            continue
+        _warnings(result, _errors, f"forum {f['id']}")
+        for d in result["discussions"]:
+            if d.get("numreplies"):
+                try:
+                    result = c.call("mod_forum_get_discussion_posts", discussionid=d["discussion"])
+                except ISpaceError as e:
+                    if _errors is not None:
+                        _errors.append(f"discussion {d['discussion']}: {e}")
+                    continue
+                _warnings(result, _errors, f"discussion {d['discussion']}")
+                raw = result["posts"]
+            else:
+                raw = [{"id": d["id"], "subject": d["name"], "message": d["message"], "timecreated": d["created"],
+                        "author": {"fullname": d.get("userfullname")}}]
+            for p in raw:
+                ts = p.get("timecreated") or 0
+                posts.append({"id": p["id"], "discussion": d["discussion"], "course": names.get(f["course"]),
+                              "forum": f.get("name"), "title": html_to_text(p.get("subject")),
+                              "author": (p.get("author") or {}).get("fullname"), "date": fmt_time(ts), "ts": ts,
+                              "text": html_to_text(p.get("message"))[:max_chars or None]})
     return sorted(posts, key=lambda x: x["ts"], reverse=True)
+
+
+def _module_text(c, names, kind, max_chars, errors=None):
+    key = kind + "s"
+    response = c.call(f"mod_{kind}_get_{key}_by_courses", courseids=list(names))
+    _warnings(response, errors, kind)
+    rows = []
+    for x in response[key]:
+        if x.get("visible", 1):
+            text = html_to_text((x.get("intro") or "") + "\n" + (x.get("content") or ""))
+            if text:
+                ts = x.get("timemodified") or 0
+                rows.append({"id": x["id"], "course": names.get(int(x["course"])), "kind": kind,
+                             "name": html_to_text(x["name"]), "date": fmt_time(ts), "ts": ts,
+                             "text": text[:max_chars or None]})
+    return rows
 
 
 def course_text(c: ISpace, courseids=None, max_chars: int = 2000) -> list[dict]:
@@ -52,16 +88,19 @@ def course_text(c: ISpace, courseids=None, max_chars: int = 2000) -> list[dict]:
                         add(cid, m["modname"], m["name"], m.get("description"), ref=m["id"])
         except ISpaceError:
             pass
-    for fn, key, kind in (("mod_label_get_labels_by_courses", "labels", "label"),
-                          ("mod_page_get_pages_by_courses", "pages", "page")):
+    for kind in ("label", "page"):
         try:
-            for x in c.call(fn, courseids=list(names)).get(key, []):
-                if x.get("visible", 1):
-                    add(x["course"], kind, x["name"], (x.get("intro") or "") + "\n" + (x.get("content") or ""),
-                        x.get("timemodified"), x["id"])
+            items.extend(_module_text(c, names, kind, max_chars))
         except ISpaceError:
             pass
     return items
+
+
+def _message_row(m, read, max_chars):
+    ts = m.get("timecreated") or 0
+    return {"id": m["id"], "title": html_to_text(m.get("subject")), "from": m.get("userfromfullname"),
+            "date": fmt_time(ts), "ts": ts, "read": bool(m.get("timeread")) if read == 2 else bool(read),
+            "text": html_to_text(m.get("fullmessagehtml") or m.get("fullmessage"))[:max_chars or None]}
 
 
 def notifications(c: ISpace, limit: int = 20, kind: str = "notifications", max_chars: int = 2000) -> list[dict]:
@@ -71,11 +110,111 @@ def notifications(c: ISpace, limit: int = 20, kind: str = "notifications", max_c
     for read in (0, 1):
         for m in c.call("core_message_get_messages", useridto=c.userid(), useridfrom=0, type=kind, read=read,
                         newestfirst=1, limitnum=limit)["messages"]:
-            ts = m.get("timecreated") or 0
-            out.append({"id": m["id"], "title": html_to_text(m.get("subject")), "from": m.get("userfromfullname"),
-                        "date": fmt_time(ts), "ts": ts, "read": bool(read),
-                        "text": html_to_text(m.get("fullmessagehtml") or m.get("fullmessage"))[:max_chars or None]})
+            out.append(_message_row(m, read, max_chars))
     return sorted(out, key=lambda x: x["ts"], reverse=True)[:limit]
+
+
+def _messages_since(c, kind, since, errors):
+    """Page both read states together so changing a message's read flag cannot move its offset."""
+    uid, rows = c.userid(), {}
+    page_size = 50
+
+    def scan(read, problems):
+        """Return in-range IDs and whether the first request failed."""
+        offset, limit = 0, page_size
+        seen_ids = set()
+        last_ts = None
+        while True:
+            try:
+                response = c.call("core_message_get_messages", useridto=uid, useridfrom=0, type=kind,
+                                  read=read, newestfirst=1, limitfrom=offset, limitnum=limit)
+            except ISpaceError as e:
+                problems.append(f"{kind} read={read} offset={offset}: {e}")
+                return seen_ids & rows.keys(), offset == 0
+            try:
+                _warnings(response, problems, kind)
+                page = response["messages"]
+                if not isinstance(page, list):
+                    raise TypeError
+                ids = {m["id"] for m in page}
+                timestamps = [m["timecreated"] for m in page]
+                for m in page:
+                    if m["timecreated"] >= since:
+                        rows[m["id"]] = _message_row(m, read, 300)
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                problems.append(f"{kind} read={read} offset={offset}: invalid message response")
+                break
+            if timestamps and (timestamps != sorted(timestamps, reverse=True)
+                               or last_ts is not None and timestamps[0] > last_ts):
+                problems.append(f"{kind} read={read} offset={offset}: order changed; coverage uncertain")
+                break
+            if seen_ids.intersection(ids) or len(ids) != len(page):
+                problems.append(f"{kind} read={read} offset={offset}: overlapping pages; coverage uncertain")
+                break
+            seen_ids.update(ids)
+            if timestamps:
+                last_ts = timestamps[-1]
+            if not limit or last_ts is not None and last_ts < since:
+                break
+            if len(page) < limit:
+                if kind == "notifications":
+                    break
+                # Moodle filters deleted conversations and split read states after
+                # SQL pagination. Only an unbounded suffix can certify EOF beyond
+                # an empty page. Advance by the raw page size even on a short page.
+                if not page:
+                    limit = 0
+            offset += page_size
+        return seen_ids & rows.keys(), False
+
+    version = getattr(c, "moodle_version", None)
+    combined_errors = []
+    if version is not None and version >= 2022041900:
+        _, failed_at_start = scan(2, combined_errors)
+        if not failed_at_start:
+            errors.extend(combined_errors)
+            return rows.values()
+
+    # Pre-4.0 sites use separate read states. Compare unread IDs on either
+    # side of the read scan to detect movement between the partitions.
+    before, _ = scan(0, errors)
+    scan(1, errors)
+    after, _ = scan(0, errors)
+    if before != after:
+        errors.append(f"{kind}: unread messages changed during the split scan; retry to verify coverage")
+    if errors:
+        errors[:0] = combined_errors
+    return rows.values()
+
+
+def notice_source(c: ISpace, source: str, since: float) -> tuple[list[dict], list[str]]:
+    """Collect one reminder source and its diagnostics; 'since' includes the whole boundary second."""
+    items, errors = [], []
+    try:
+        if source == "announcement":
+            rows = announcements(c, max_chars=300, _errors=errors)
+        elif source in ("label", "page"):
+            rows = _module_text(c, _names(c, None), source, 300, errors)
+        else:
+            kind = {"notification": "notifications", "message": "conversations"}[source]
+            rows = _messages_since(c, kind, int(since), errors)
+        for x in rows:
+            if source == "announcement":
+                key = f"post:{x['discussion']}:{x['id']}"
+            elif source in ("label", "page"):
+                if not x["ts"]:
+                    continue
+                key = f"{source}:{x['id']}:{x['ts']}"
+            else:
+                key = f"{source}:{x['id']}"
+            items.append({"key": key, "source": source, "course": x.get("course"),
+                          "title": x.get("title") or x.get("name"), "date": x["date"], "ts": x["ts"],
+                          "text": x["text"]})
+    except ISpaceError as e:
+        errors.append(str(e))
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        errors.append(f"{source}: invalid response from iSpace")
+    return items, errors
 
 
 def search_text(c: ISpace, keywords=None, courseids=None, messages: bool = True) -> list[dict]:

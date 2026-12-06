@@ -29,6 +29,7 @@ def decrypt(h: str) -> str:
 def moodle(fn: str, p: dict):
     ws = {
         "core_webservice_get_site_info": {"fullname": "Test Student", "userid": 7, "username": "u1", "sitename": "S",
+                                          "version": "2024100700.00",
                                           "functions": [{"name": "core_webservice_get_site_info"}]},
         "core_enrol_get_users_courses": [{"id": 11, "shortname": "C1", "fullname": "Course One", "progress": 1}],
         "core_course_get_contents": [{"id": 1, "name": "General", "summary": "", "modules": []}],
@@ -42,7 +43,8 @@ def moodle(fn: str, p: dict):
             "timemodified": NOW - 7200, "intro": "<p>期末考试在12月</p>"}]},
         "mod_page_get_pages_by_courses": {"pages": []},
         "core_message_get_messages": {"messages": [{"id": 9, "subject": "Hi", "fullmessage": "no keywords here",
-            "timecreated": NOW - 500, "userfromfullname": "X"}] if p.get("type") == "notifications" and p.get("read") == "0" else []},
+            "timecreated": NOW - 500, "userfromfullname": "X"}] if p.get("type") == "notifications" and p.get("read") in ("0", "2")
+            and int(p.get("limitfrom", 0)) == 0 else []},
     }
     if fn in ("mod_assign_save_submission", "mod_assign_submit_for_grading"):
         LOG["saved"].append({"fn": fn, "itemid": p.get("plugindata[files_filemanager]")})

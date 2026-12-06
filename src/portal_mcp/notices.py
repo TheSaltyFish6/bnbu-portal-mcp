@@ -1,20 +1,17 @@
-"""New-notice reminders: a small local last-seen file (no secrets) so each notice is reported once, and `watch`.
-
-Inbox mail is included when school mail is logged in. The first time mail is seen, only the last 7 days can alert;
-older cached messages are marked seen so a later full sync does not replay the whole mailbox. `mail_from` limits
-which senders alert. Every inbox message from that check is still marked seen, so each message alerts at most once.
-"""
-import json
+"""Account-scoped iSpace, Inbox and assignment reminders, and desktop notification delivery."""
 import os
 import sqlite3
 import subprocess
 import sys
 import time
 
-from .client import ISpace, ISpaceError, config_dir, save_private
-from .textinfo import announcements, course_text, notifications
+from . import notice_state
+from .client import ISpace, ISpaceError
+from .mail import tools as mail
+from .mail.eas import MailError, MailNotConfigured, account_key
+from .textinfo import notice_source
 
-FIRST_RUN_DAYS, KEEP_DAYS = 7, 120
+FIRST_RUN_DAYS = 7
 _TOAST = ("[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]"
           "|Out-Null;$t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent(1);"
           "$n=$t.GetElementsByTagName('text');$n.Item(0).AppendChild($t.CreateTextNode($env:T))|Out-Null;"
@@ -22,109 +19,131 @@ _TOAST = ("[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifi
           "ToastNotificationManager]::CreateToastNotifier('portal-mcp').Show([Windows.UI.Notifications.ToastNotification]::new($t))")
 
 
-def _path():
-    return config_dir() / "notice_state.json"
+def _ispace_scope(c: ISpace) -> str:
+    return f"ispace:{c.site_url}:{c.userid()}"
 
 
-def _load():
+def _stable_read(c, read):
+    # A request can renew an expired token. Discard the whole mixed snapshot before writing anything.
+    for _ in range(2):
+        scope = _ispace_scope(c)
+        generation = c.session_generation
+        data = read(scope)
+        if _ispace_scope(c) == scope and c.session_generation == generation:
+            return scope, data
+    raise ISpaceError("iSpace login changed during collection. Retry the check.")
+
+
+def _new_notices(c: ISpace, mark_seen: bool = True, now: float = 0, mail_from: str = "", *,
+                 desktop: bool = False) -> tuple[dict, list[str]]:
+    now = now or time.time()
+    fresh, scopes, sources = [], [], {}
+    first_checks = []
+
+    def read_ispace(scope):
+        snapshots = {}
+        for source in ("announcement", "label", "page", "notification", "message"):
+            since = now - FIRST_RUN_DAYS * 86400
+            if source in ("notification", "message"):
+                checkpoint = notice_state.scan_since(scope, source)
+                if checkpoint is not None:
+                    since = checkpoint
+            items, errors = notice_source(c, source, int(since))
+            # Use observed server timestamps. A fast local clock must not skip later arrivals.
+            boundary = None
+            if source in ("notification", "message"):
+                boundary = max((item["ts"] for item in items), default=int(since))
+                boundary = min(boundary, int(now))
+            snapshots[source] = items, errors, boundary
+        return snapshots
+
     try:
-        return json.loads(_path().read_text("utf-8"))
-    except (OSError, ValueError):
-        return None
+        scope, snapshots = _stable_read(c, read_ispace)
+        if any(items or not errors for items, errors, _ in snapshots.values()):
+            scopes.append(scope)
+        for source, (items, errors, boundary) in snapshots.items():
+            if errors:
+                sources[source] = {"status": "partial" if items else "error", "error": "; ".join(errors)}
+                if not items:
+                    continue
+            else:
+                sources[source] = {"status": "ok"}
+            try:
+                first, claimed = notice_state.process(
+                    scope, source, items, now, mark_seen=mark_seen, complete=not errors, desktop=desktop,
+                    first_days=FIRST_RUN_DAYS, checkpoint=boundary)
+            except (OSError, sqlite3.Error) as exc:
+                sources[source] = {"status": "error", "error": f"Could not record reminder state: {exc}"}
+                continue
+            fresh.extend(claimed)
+            first_checks.append(first)
+            sources[source]["first_run"] = first
+    except (ISpaceError, OSError, sqlite3.Error) as exc:
+        sources["ispace"] = {"status": "error", "error": str(exc)}
 
-
-def _save(st: dict, now: float) -> None:
-    for k in ("seen", "due"):
-        st[k] = {a: b for a, b in st.get(k, {}).items() if b > now - KEEP_DAYS * 86400}
-    save_private(_path(), st)
-
-
-def collect(c: ISpace) -> list[dict]:
-    """Everything currently visible, each with a stable key. Edited labels/pages count as new again."""
-    items = [(f"post:{p['discussion']}:{p['id']}", "announcement", p) for p in announcements(c, max_chars=300)]
-    items += [(f"{i['kind']}:{i['id']}:{i['ts']}", i["kind"], i) for i in course_text(c, max_chars=300)
-              if i["kind"] in ("label", "page") and i["ts"]]
-    for kind, tag in (("notifications", "notification"), ("conversations", "message")):
-        try:
-            items += [(f"{tag}:{n['id']}", tag, n) for n in notifications(c, 50, kind, 300)]
-        except ISpaceError:
-            pass
-    return [{"key": k, "source": s, "course": x.get("course"), "title": x.get("title") or x.get("name"),
-             "date": x["date"], "ts": x["ts"], "text": x["text"]} for k, s, x in items]
-
-
-def _inbox():
-    """(messages, error). messages is None when mail is not logged in or the mailbox could not be read."""
     try:
-        from .mail.eas import MailError
-        from .mail.tools import inbox_for_notices, mail_configured, sender_matches
-    except ImportError:
-        return None, None, None
-    if not mail_configured():
-        return None, None, None
-    try:
-        return inbox_for_notices(), None, sender_matches
-    except (MailError, OSError, sqlite3.Error) as e:
-        return None, str(e), None
+        mailbox = mail.client()
+        scope = "mail:" + account_key(mailbox.user, mailbox.host)
+        items = mail.inbox_for_notices(mailbox)
+        scopes.append(scope)
+        first, claimed = notice_state.process(
+            scope, "mail", items, now, mark_seen=mark_seen, desktop=desktop, first_days=FIRST_RUN_DAYS,
+            fixed_baseline=True, eligible=lambda item: mail.sender_matches(item.get("from") or "", mail_from))
+        sources["mail"] = {"status": "ok", "first_run": first}
+        if not first_checks:
+            first_checks.append(first)
+        fresh.extend(claimed)
+    except MailNotConfigured:
+        sources["mail"] = {"status": "unconfigured"}
+    except (MailError, OSError, sqlite3.Error) as exc:
+        sources["mail"] = {"status": "error", "error": str(exc)}
+
+    result = {"first_run": bool(first_checks) and all(first_checks),
+              "notices": sorted(fresh, key=lambda item: item["ts"], reverse=True), "sources": sources}
+    if "error" in sources["mail"]:
+        result["mail_error"] = sources["mail"]["error"]
+    return result, scopes
 
 
 def new_notices(c: ISpace, mark_seen: bool = True, now: float = 0, mail_from: str = "") -> dict:
-    """Notices not shown before. The first run returns only the last 7 days and sets the baseline.
+    """Return unseen notices and each source's collection status. A preview leaves reminder state untouched."""
+    result, _ = _new_notices(c, mark_seen, now, mail_from)
+    return result
 
-    Inbox mail uses its own baseline (`mail_since`), set the first time the mailbox is read, so joining mail
-    later does not dump the cached window. mail_from (for example '@bnbu.edu.cn', or a sender substring) limits
-    which of those messages are returned."""
-    now = now or time.time()
-    st = _load()
-    first, st = st is None, st or {}
-    seen, items = st.setdefault("seen", {}), collect(c)
-    cutoff = now - FIRST_RUN_DAYS * 86400
-    fresh = [i for i in items if i["key"] not in seen and (not first or i["ts"] >= cutoff)]
-    mail_items, mail_error, matches = _inbox()
-    if mail_items is not None:
-        baseline = st.get("mail_since", cutoff)
-        for i in mail_items:
-            if i["key"] not in seen and i["ts"] >= baseline and matches(i.get("from") or "", mail_from):
-                fresh.append(i)
-    if mark_seen:
-        for i in items:
-            seen.setdefault(i["key"], now)
-        if mail_items is not None:
-            st.setdefault("mail_since", st.get("mail_since", cutoff))
-            for i in mail_items:
-                seen.setdefault(i["key"], now)
-        _save(st, now)
-    res = {"first_run": first, "notices": sorted(fresh, key=lambda x: x["ts"], reverse=True)}
-    if mail_error:
-        res["mail_error"] = mail_error
-    return res
+
+def diagnostics(result: dict):
+    for name, source in result["sources"].items():
+        if "error" in source:
+            yield f"{name}: {source['error']}"
 
 
 def mark_notices_seen(c: ISpace) -> dict:
-    new_notices(c)  # marks everything currently visible, including Inbox mail, as seen
-    return {"ok": True}
+    result = new_notices(c)
+    return {"ok": all(source["status"] in ("ok", "unconfigured") for source in result["sources"].values()),
+            "sources": result["sources"]}
+
+
+def _due_soon(c: ISpace, hours: float, now: float = 0, *, desktop: bool = False) -> tuple[list[dict], list[str]]:
+    now = now or time.time()
+    scope, rows = _stable_read(c, lambda _: c.upcoming_deadlines(hours / 24 + 1))
+    items = [dict(row, key=f"{row['assignid']}:{row['due_ts']}") for row in rows
+             if 0 <= row["due_ts"] - now <= hours * 3600]
+    _, fresh = notice_state.process(scope, "due", items, now, first_days=None, desktop=desktop)
+    return [{k: v for k, v in row.items() if k != "key"} for row in fresh], [scope]
 
 
 def due_soon(c: ISpace, hours: float, now: float = 0) -> list[dict]:
-    """Assignments due within `hours` that were not reminded about yet."""
-    now = now or time.time()
-    st = _load() or {}
-    done, out = st.setdefault("due", {}), []
-    for r in c.upcoming_deadlines(hours / 24 + 1):
-        key = f"{r['assignid']}:{r['due_ts']}"
-        if r["due_ts"] - now <= hours * 3600 and key not in done:
-            done[key] = now
-            out.append(r)
-    if out:
-        _save(st, now)
-    return out
+    """Assignments due within `hours` that have not been reported for this account and deadline."""
+    fresh, _ = _due_soon(c, hours, now)
+    return fresh
 
 
 def notify(title: str, body: str) -> bool:
     """Desktop notification: PowerShell toast (Windows), osascript (macOS), notify-send (Linux). False if unavailable."""
     env = None
     if sys.platform == "win32":
-        cmd, env = ["powershell", "-NoProfile", "-Command", _TOAST], {**os.environ, "T": title, "B": body}
+        cmd, env = ["powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop';" + _TOAST], {
+            **os.environ, "T": title, "B": body}
     elif sys.platform == "darwin":
         cmd = ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
                "-e", "end run", title, body]
@@ -136,32 +155,69 @@ def notify(title: str, body: str) -> bool:
         return False
 
 
+def _deliver_pending(scopes, push, report):
+    batch = notice_state.pending(scopes)
+    if not batch:
+        return
+    body = f"{len(batch)} new: " + "; ".join(title for _, title in batch[:3])
+    try:
+        accepted = push("iSpace", body)
+    except Exception as e:
+        report(f"desktop: notification failed ({type(e).__name__}); will retry")
+        return
+    if accepted is False:
+        report("desktop: notification failed; will retry")
+        return
+    notice_state.ack(row_id for row_id, _ in batch)
+
+
 def watch(c: ISpace, interval: float = 30.0, deadlines: float = 0.0, once: bool = False,
           out=print, sleep=time.sleep, push=notify, mail_from: str = "") -> list[str]:
-    """Poll every `interval` minutes: print new notices and Inbox mail (and assignments due within `deadlines` hours)
-    and show a desktop notification. mail_from (for example '@bnbu.edu.cn') limits which senders can alert.
-    --once polls a single time."""
+    """Print newly claimed items and retry outstanding desktop notifications for the active accounts."""
+    def report(message: str):
+        if out is print:
+            print(message, file=sys.stderr)
+        else:
+            out(message)
+
     while True:
-        lines, heads = [], []
+        items, due, scopes = [], [], []
         try:
-            res = new_notices(c, mail_from=mail_from)
-            if res.get("mail_error"):
-                out("mail: " + res["mail_error"])
-            for n in res["notices"]:
-                if n["source"] == "mail":
-                    lines.append(f"{n['date']} mail [{n.get('from') or ''}]: {n['title']}")
-                else:
-                    lines.append(f"{n['date']} {n['source']} [{n['course'] or ''}]: {n['title']}")
-                heads.append(n["title"])
-            for r in due_soon(c, deadlines) if deadlines else []:
-                lines.append(f"DUE {r['due']} ({r['in']}): {r['course']} / {r['name']}")
-                heads.append("Due soon: " + r["name"])
-        except ISpaceError as e:
-            out(f"error: {e}")
+            result, scopes = _new_notices(c, mail_from=mail_from, desktop=True)
+            items = result["notices"]
+            for message in diagnostics(result):
+                report(message)
+        except (ISpaceError, OSError, sqlite3.Error) as e:
+            report(f"notices: {e}")
+        if deadlines:
+            try:
+                due, due_scopes = _due_soon(c, deadlines, desktop=True)
+            except (ISpaceError, OSError, sqlite3.Error) as e:
+                report(f"deadlines: {e}")
+                due_scopes = []
+                if any(scope.startswith("ispace:") for scope in scopes):
+                    try:
+                        current = _ispace_scope(c)
+                        due_scopes = [current] if current in scopes else []
+                    except ISpaceError:
+                        pass
+            # An expired session may have reauthenticated as a different user while checking deadlines.
+            if any(scope.startswith("ispace:") and scope not in due_scopes for scope in scopes):
+                items = [item for item in items if item["source"] == "mail"]
+            scopes = [scope for scope in scopes if not scope.startswith("ispace:")] + due_scopes
+
+        lines = []
+        for n in items:
+            group = n.get("from") if n["source"] == "mail" else n.get("course")
+            lines.append(f"{n['date']} {n['source']} [{group or ''}]: {n['title']}")
+        for r in due:
+            lines.append(f"DUE {r['due']} ({r['in']}): {r['course']} / {r['name']}")
         for ln in lines:
             out(ln)
-        if lines:
-            push("iSpace", f"{len(lines)} new: " + "; ".join(heads[:3]))
+        try:
+            _deliver_pending(scopes, push, report)
+        except (OSError, sqlite3.Error) as e:
+            report(f"desktop: could not access pending notifications: {e}")
         if once:
             return lines
         sleep(max(interval, 1) * 60)
