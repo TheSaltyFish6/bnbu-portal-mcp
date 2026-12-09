@@ -159,3 +159,16 @@ The cache (subjects, addresses, and the first 20,000 characters of each body) st
 ### License
 
 MIT
+
+## Cloud Campus v19 (this fork)
+
+The optional [`cloud/`](cloud/) directory contains the Sites-hosted BNBU Campus
+Worker, its 20-tool compatibility surface, tests and deployment instructions.
+It runs independently of a user's computer and never requires a local keychain.
+Python package version **0.2.2** includes upstream **0.2.1** and preserves this
+fork's loopback-only `portal-mcp-cloud` preview command. Campus read-only policy
+and mail confirmation apply to the Worker; the upstream Python CLI's separate
+write capabilities remain documented above.
+
+No private Site identity, deployment credentials, real campus data, sessions,
+mailbox contents or acceptance artifacts belong in this repository.

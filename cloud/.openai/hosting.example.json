@@ -1,0 +1,6 @@
+{
+  "project_id": "REUSE_EXISTING_SITE_PROJECT_ID",
+  "capabilities": ["mcp"],
+  "d1": "DB",
+  "r2": "BUCKET"
+}

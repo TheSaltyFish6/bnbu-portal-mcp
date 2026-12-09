@@ -1,0 +1,28 @@
+{
+  "cloud_version": "19.0.0",
+  "upstream_commit": "1e844531c3be720b87efb7a544f6784b3b4f87c9",
+  "files_sha256": {
+    "worker/attendance.js": "460453084cd31fc387a4c050163e8ddcc18f929a7f18301bb6d384fc36d577a1",
+    "worker/mail.js": "094503008bcd7776719d6c8a303f8a297dde9eb1271d1677725fec612153fb88",
+    "worker/portal.js": "d85d31a4df988277bd337abfebb1bb354e759ab818d40e9b3d49b9e6bf0b1527",
+    "worker/calendar.js": "fd4189b399f0b0bd7d20e411fc55601164652672a9dfc3f1dbe91c7f7a76d3a9",
+    "worker/index.js": "cb22f6f3f64eae93451c957bdc5dd95094e614955e0a3fa39dc04a20af6c09e4",
+    "worker/probe.js": "b29a1c3a2026d2cb429be3953e77781ca7fc38eaa865a6746e242d4c69acb070",
+    "worker/ispace.js": "ad702a933cf871624d11d041618154eded969a313582ac196a1a7b0a21359834",
+    "scripts/build.mjs": "3d65074815645877b4ebeae0700fdb31c51672028a8bc384003882812d5c64d1",
+    "scripts/validate-artifact.mjs": "39d9df53ac2461962466d5965c5f4d06f08024ceca40605952d8b753b88d41fd",
+    "tests/calendar.test.mjs": "7b71687ba20487f7a940e13f2711ab509e317ef0adccdc57a29c81396ab3b06f",
+    "tests/worker.test.mjs": "1c2e2c8218912c68b5d491cfc1a157bb60b75a41c1488399db0aaa087deec04a",
+    "tests/portal.test.mjs": "eb6df3269ea7c98037aa1d753c7e10d061dd1cfa82d9500a570753be0368c0e2",
+    "tests/session.test.mjs": "f28556f1b25b4ca097a12cd51b5c0600288fd85908e32c1116978c5ea2667b7f",
+    "tests/mail.test.mjs": "0d45d1ca182bc7dd30cd9abf5800d82f78a7f1a0de0ba579db0ec1800f19e6a2",
+    "tests/attendance.test.mjs": "fe8aa9860fa26bc79d998a5a2e18255eda3e79fcf4a038f52abbbaeea810bc9d",
+    "db/schema.ts": "9fc67aead7d3cbb93e775e2b72bdbbec4d00f4b82f10e5d330244645b17648b9",
+    "drizzle/0000_spooky_rachel_grey.sql": "fe14dcb1d8ed7eb7c8012f013ce168f85289d5e691b415e84e02ea751e2e13ee",
+    "drizzle/meta/_journal.json": "2683c151e369724d1e43d2149501e3c0521fa844f9a2769e5f69034c85c287ec",
+    "drizzle/meta/0000_snapshot.json": "e7e31289c8775a1f23f12ee5cb76493a6fa30c2c2260f3338759de4cedd41273",
+    "package.json": "47ea54b373aeafd700f53efcd0d04733cd0289cef6e4a4032d1a4adc3b960df8",
+    "package-lock.json": "ce507670d51494e11072ee4c1746f4d74be1eac99169fb414721e1c9f779c05c",
+    "TOOL_GUIDE.md": "d73a29eb2967a63bae5a1d7a41a58b0b7d849cb2dec9c2668b2fa186a91d2fc2"
+  }
+}

@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*
+!.env.example
+*.log
+node_modules/
+dist/
+cloud/.openai/hosting.json
+cloud/.openai/private/
+*.bundle
+site*.tar*

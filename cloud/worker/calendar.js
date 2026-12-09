@@ -1,0 +1,17 @@
+// Read-only RFC 5545 snapshot. Import is a separate action performed by the user.
+class CalendarError extends Error {constructor(code){super(code);this.code=code;}}
+const escapeICS=s=>String(s??'').replace(/\\/g,'\\\\').replace(/\r?\n/g,'\\n').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\r/g,'');
+function foldICS(line){const out=[];let current='',size=0;for(const c of line){const bytes=new TextEncoder().encode(c).length;if(size+bytes>75){out.push(current);current=' ';size=1;}current+=c;size+=bytes;}out.push(current);return out.join('\r\n');}
+const stamp=d=>d.toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z');
+function examTime(s){const months=['January','February','March','April','May','June','July','August','September','October','November','December'];const m=String(s).match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})\s+(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})$/);if(!m)throw new CalendarError('EXAM_DATE_FORMAT_UNRECOGNIZED');const month=months.findIndex(x=>x.toLowerCase()===m[2].toLowerCase());if(month<0)throw new CalendarError('EXAM_DATE_FORMAT_UNRECOGNIZED');
+  const parts=[+m[3],month,+m[1],+m[4],+m[5],+m[6],+m[7]];if(parts[2]<1||parts[3]>23||parts[4]>59||parts[5]>23||parts[6]>59)throw new CalendarError('EXAM_DATE_INVALID');const a=new Date(Date.UTC(parts[0],month,parts[2],parts[3]-8,parts[4])),b=new Date(Date.UTC(parts[0],month,parts[2],parts[5]-8,parts[6]));const local=new Date(a.getTime()+8*3600000);if(local.getUTCDate()!==parts[2]||local.getUTCMonth()!==month||b<=a)throw new CalendarError('EXAM_DATE_INVALID');return {start:stamp(a),end:stamp(b)};
+}
+async function examCalendar(report,accountScope=''){if(report.complete!==true)throw new CalendarError('EXAM_SOURCE_INCOMPLETE');const events=[];
+  for(const p of report.reports??[])for(const row of p.rows??[]){const c=row.cells??{},course=c.Course,when=c['Date & Time'];if(!course||!when)throw new CalendarError('EXAM_ROW_UNRECOGNIZED');const t=examTime(when),digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(accountScope+'\n'+p.source_url+'\n'+course));const uid=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('')+'@bnbu-campus';
+    events.push({uid,summary:course+' · 正式考试',location:c.Room??'',seat:c['Seat No.']??'',...t,source_url:p.source_url,official_time:when});}
+  if(!events.length)throw new CalendarError('NO_VERIFIED_EXAMS_TO_EXPORT');
+  const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//BNBU Campus//Official Exam Export//ZH-CN','CALSCALE:GREGORIAN','METHOD:PUBLISH','X-WR-CALNAME:BNBU 正式考试','X-WR-TIMEZONE:Asia/Shanghai'];
+  for(const e of events)lines.push('BEGIN:VEVENT','UID:'+e.uid,'DTSTAMP:'+stamp(new Date()),'DTSTART:'+e.start,'DTEND:'+e.end,'SUMMARY:'+escapeICS(e.summary),'LOCATION:'+escapeICS(e.location),'DESCRIPTION:'+escapeICS('MIS 官方考试安排\n座位号：'+e.seat+'\n原始时间：'+e.official_time+'\n来源：'+e.source_url),'URL:'+e.source_url,'STATUS:CONFIRMED','TRANSP:OPAQUE','END:VEVENT');lines.push('END:VCALENDAR');
+  return {filename:'bnbu-official-exams.ics',mime_type:'text/calendar; charset=utf-8',calendar:lines.map(foldICS).join('\r\n')+'\r\n',events,complete:true,timezone:'Asia/Shanghai',download_url:'/api/calendar/exams.ics',note:'Snapshot only; no calendar account is connected or written. Stable event UIDs help identify repeats; duplicate handling depends on the importing calendar. Teaching weeks are not inferred.'};
+}
+export {CalendarError,examCalendar,examTime,escapeICS,foldICS};
