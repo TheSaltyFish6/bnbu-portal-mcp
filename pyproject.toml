@@ -41,6 +41,7 @@ Issues = "https://github.com/genshinkleenahida/bnbu-portal-mcp/issues"
 
 [project.scripts]
 portal-mcp = "portal_mcp.cli:main"
+portal-mcp-cloud = "portal_mcp.cloud_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/portal_mcp"]
